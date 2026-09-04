@@ -11,6 +11,6 @@ public class Pet {
     @ManyToOne(optional=false, fetch=FetchType.LAZY) @JoinColumn(name="owner_id") private User owner;
     @Column(nullable=false) private String name;
     @Column(nullable=false) private String species;
-    private String breed; private Integer ageYears; private String notes;
+    private String breed; private Integer ageYears; private String weight; private String notes;
     @Column(nullable=false) private Instant createdAt = Instant.now();
 }

@@ -10,7 +10,8 @@ public class User {
     @Column(nullable=false, unique=true) private String email;
     @Column(name="password_hash", nullable=false) private String passwordHash;
     @Column(nullable=false) private String fullName;
-    private String phone;
+    @Column(nullable=false, unique=true, length=20) private String phone;
+    private String address;
     @Enumerated(EnumType.STRING) @Column(nullable=false) private Role role;
     @Column(nullable=false) private Instant createdAt = Instant.now();
 }

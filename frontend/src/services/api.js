@@ -12,4 +12,17 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401 && localStorage.getItem('pet-token')) {
+      localStorage.removeItem('pet-token')
+      localStorage.removeItem('pet-user')
+      const redirect = `${window.location.pathname}${window.location.search}`
+      window.location.assign(`/login?expired=1&redirect=${encodeURIComponent(redirect)}`)
+    }
+    return Promise.reject(error)
+  }
+)
+
 export default api

@@ -12,18 +12,22 @@ public class AuthService {
     public AuthService(UserRepository users, PasswordEncoder encoder, JwtService jwt) { this.users=users; this.encoder=encoder; this.jwt=jwt; }
     @Transactional
     public AuthDtos.AuthResponse register(AuthDtos.RegisterRequest request) {
-        if (users.findByEmailIgnoreCase(request.email()).isPresent()) throw new IllegalArgumentException("Email is already registered");
-        User user = new User(); user.setEmail(request.email().toLowerCase()); user.setPasswordHash(encoder.encode(request.password()));
-        user.setFullName(request.fullName()); user.setPhone(request.phone()); user.setRole(Role.USER); users.save(user);
+        String email = request.email().trim().toLowerCase();
+        String phone = request.phone().trim();
+        if (users.findByEmailIgnoreCase(email).isPresent()) throw new IllegalArgumentException("该邮箱已注册");
+        if (users.findByPhone(phone).isPresent()) throw new IllegalArgumentException("该手机号已注册");
+        User user = new User(); user.setEmail(email); user.setPasswordHash(encoder.encode(request.password()));
+        user.setFullName(request.fullName().trim()); user.setPhone(phone); user.setRole(Role.USER); users.save(user);
         return response(user);
     }
     public AuthDtos.AuthResponse login(AuthDtos.LoginRequest request) {
-        User user = users.findByEmailIgnoreCase(request.email()).orElseThrow(() -> new IllegalArgumentException("Invalid email or password"));
-        if (!encoder.matches(request.password(), user.getPasswordHash())) throw new IllegalArgumentException("Invalid email or password");
+        User user = users.findByEmailIgnoreCase(request.email().trim()).orElseThrow(() -> new IllegalArgumentException("邮箱或密码错误"));
+        if (!encoder.matches(request.password(), user.getPasswordHash())) throw new IllegalArgumentException("邮箱或密码错误");
         return response(user);
     }
     private AuthDtos.AuthResponse response(User user) {
         return new AuthDtos.AuthResponse(jwt.generate(user.getId(), user.getEmail(), user.getRole().name()),
-                user.getId(), user.getEmail(), user.getFullName(), user.getRole().name());
+                user.getId(), user.getEmail(), user.getFullName(), user.getPhone(), user.getAddress(),
+                user.getRole().name());
     }
 }

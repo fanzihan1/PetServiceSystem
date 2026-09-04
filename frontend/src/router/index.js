@@ -8,10 +8,11 @@ const routes = [
     children: [
       { path: '', name: 'home', component: () => import('../views/public/HomeView.vue') },
       { path: 'services', name: 'services', component: () => import('../views/public/ServicesView.vue') },
-      { path: 'stores', name: 'stores', component: () => import('../views/public/StoresView.vue') },
-      { path: 'login', name: 'login', component: () => import('../views/public/LoginView.vue') }
+      { path: 'stores', name: 'stores', component: () => import('../views/public/StoresView.vue') }
     ]
   },
+  { path: '/login', name: 'login', component: () => import('../views/public/LoginView.vue') },
+  { path: '/register', name: 'register', component: () => import('../views/public/RegisterView.vue') },
   {
     path: '/app',
     component: () => import('../layouts/AppLayout.vue'),
@@ -36,6 +37,14 @@ const routes = [
       { path: 'customers', name: 'admin-customers', component: () => import('../views/admin/AdminCustomersView.vue') }
     ]
   },
+  {
+    path: '/assistant',
+    component: () => import('../layouts/PublicLayout.vue'),
+    meta: { requiresAuth: true },
+    children: [
+      { path: '', name: 'assistant', component: () => import('../views/public/PetAssistantView.vue') }
+    ]
+  },
   { path: '/:pathMatch(.*)*', redirect: '/' }
 ]
 
@@ -49,7 +58,7 @@ router.beforeEach((to) => {
   const auth = useAuthStore()
   if (to.meta.requiresAuth && !auth.isLoggedIn) return { name: 'login', query: { redirect: to.fullPath } }
   if (to.meta.role && auth.role !== to.meta.role) return auth.role === 'admin' ? { name: 'admin-dashboard' } : { name: 'user-overview' }
-  if (to.name === 'login' && auth.isLoggedIn) return auth.role === 'admin' ? { name: 'admin-dashboard' } : { name: 'user-overview' }
+  if (['login', 'register'].includes(to.name) && auth.isLoggedIn) return auth.role === 'admin' ? { name: 'admin-dashboard' } : { name: 'user-overview' }
 })
 
 export default router

@@ -15,6 +15,18 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.setItem('pet-token', account.token)
   }
 
+  function normalizeAccount(data) {
+    return {
+      id: data.userId,
+      email: data.email,
+      name: data.fullName,
+      role: data.role.toLowerCase(),
+      phone: data.phone || '',
+      address: data.address || '',
+      token: data.token
+    }
+  }
+
   async function login(payload) {
     const email = payload.username.includes('@')
       ? payload.username
@@ -24,34 +36,48 @@ export const useAuthStore = defineStore('auth', () => {
           ? 'user@petservice.local'
           : payload.username
 
-    try {
-      const { data } = await api.post('/auth/login', { email, password: payload.password })
-      const account = {
-        id: data.data.userId,
-        email: data.data.email,
-        name: data.data.fullName,
-        role: data.data.role.toLowerCase(),
-        phone: data.data.role === 'ADMIN' ? '13800002098' : '13800002099',
-        token: data.data.token
-      }
-      persist(account)
-      return account
-    } catch (error) {
-      if (payload.username === 'admin' || payload.username === 'user') {
-        const isAdmin = payload.username === 'admin'
-        const account = {
-          id: isAdmin ? 1 : 2,
-          email,
-          name: isAdmin ? '林店长' : '周小满',
-          role: isAdmin ? 'admin' : 'user',
-          phone: '138****2098',
-          token: `mock-token-${Date.now()}`
-        }
-        persist(account)
-        return account
-      }
-      throw error
+    const { data } = await api.post('/auth/login', { email, password: payload.password })
+    const account = normalizeAccount(data.data)
+    persist(account)
+    return account
+  }
+
+  async function register(payload) {
+    const { data } = await api.post('/auth/register', {
+      fullName: payload.fullName.trim(),
+      phone: payload.phone.trim(),
+      email: payload.email.trim(),
+      password: payload.password
+    })
+    const account = normalizeAccount(data.data)
+    persist(account)
+    return account
+  }
+
+  async function updateProfile(profile) {
+    const { data } = await api.put('/users/me', {
+      fullName: profile.name,
+      email: profile.email,
+      phone: profile.phone,
+      address: profile.address
+    })
+    const next = {
+      ...user.value,
+      id: data.data.id,
+      email: data.data.email,
+      name: data.data.fullName,
+      phone: data.data.phone || '',
+      address: data.data.address || ''
     }
+    persist(next)
+    return next
+  }
+
+  async function updatePassword(payload) {
+    await api.put('/users/me/password', {
+      currentPassword: payload.currentPassword,
+      newPassword: payload.newPassword
+    })
   }
 
   function logout() {
@@ -61,5 +87,5 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.removeItem('pet-token')
   }
 
-  return { user, isLoggedIn, role, login, logout }
+  return { user, isLoggedIn, role, login, register, updateProfile, updatePassword, logout }
 })
