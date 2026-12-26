@@ -4,11 +4,12 @@ import com.petservice.backend.common.ApiResponse;
 import com.petservice.backend.security.CurrentUser;
 import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import reactor.core.Disposable;
+
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
-import reactor.core.Disposable;
 
 @RestController
 @RequestMapping("/api/ai")
@@ -30,8 +31,17 @@ public class AiController {
 
     @PostMapping("/sessions")
     public ApiResponse<AiDtos.SessionResponse> createSession(
-            @Valid @RequestBody(required = false) AiDtos.CreateSessionRequest request) {
+            @Valid @RequestBody(required = false) AiDtos.CreateSessionRequest request
+    ) {
         return ApiResponse.ok(sessionService.create(request == null ? null : request.title()));
+    }
+
+    @PatchMapping("/sessions/{id}")
+    public ApiResponse<AiDtos.SessionResponse> renameSession(
+            @PathVariable Long id,
+            @Valid @RequestBody AiDtos.RenameSessionRequest request
+    ) {
+        return ApiResponse.ok(sessionService.rename(id, request.title()));
     }
 
     @GetMapping("/sessions/{id}/messages")
@@ -48,8 +58,11 @@ public class AiController {
     @PostMapping("/chat")
     public ApiResponse<AiDtos.ChatResponse> chat(@Valid @RequestBody AiDtos.ChatRequest request) {
         Long userId = currentUser.id();
+        service.ensureConfigured();
         Long sessionId = request.sessionId() == null ? null : sessionService.requireOwnedId(userId, request.sessionId());
-        String answer = service.chat(request.question(), request.messages());
+        List<AiDtos.ChatMessage> history = resolveHistory(userId, sessionId, request.messages());
+
+        String answer = service.chat(userId, request.question(), history);
         if (sessionId != null) {
             sessionService.appendMessage(userId, sessionId, "user", request.question());
             sessionService.appendMessage(userId, sessionId, "assistant", answer);
@@ -59,15 +72,16 @@ public class AiController {
 
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter chatStream(@Valid @RequestBody AiDtos.ChatRequest request) {
-        // 会话校验与消息持久化涉及 SecurityContext，必须在请求线程完成，
-        // 下面的订阅回调运行在异步线程里，只能使用这里捕获的 userId/sessionId
         Long userId = currentUser.id();
+        service.ensureConfigured();
         Long sessionId = request.sessionId() == null ? null : sessionService.requireOwnedId(userId, request.sessionId());
+        List<AiDtos.ChatMessage> history = resolveHistory(userId, sessionId, request.messages());
+
         if (sessionId != null) {
             sessionService.appendMessage(userId, sessionId, "user", request.question());
         }
 
-        SseEmitter emitter = new SseEmitter(40_000L);
+        SseEmitter emitter = new SseEmitter(60_000L);
         emitter.onTimeout(emitter::complete);
         emitter.onError(ex -> emitter.complete());
         AtomicReference<Disposable> upstream = new AtomicReference<>();
@@ -75,16 +89,17 @@ public class AiController {
             Disposable disposable = upstream.get();
             if (disposable != null) disposable.dispose();
         });
+
         StringBuilder answer = new StringBuilder();
         try {
-            Disposable disposable = service.chatStream(request.question(), request.messages() == null ? List.of() : request.messages())
+            Disposable disposable = service.chatStream(userId, request.question(), history)
                     .subscribe(
                             chunk -> {
                                 answer.append(chunk);
-                                send(emitter, "message", chunk);
+                                send(emitter, "message", service.toJsonChunk(chunk));
                             },
                             error -> {
-                                send(emitter, "error", error.getMessage() == null ? "DeepSeek 服务暂时不可用" : error.getMessage());
+                                send(emitter, "error", error.getMessage() == null ? "AI 管家服务暂时繁忙" : error.getMessage());
                                 emitter.complete();
                             },
                             () -> {
@@ -93,20 +108,31 @@ public class AiController {
                                 }
                                 send(emitter, "done", "[DONE]");
                                 emitter.complete();
-                            });
+                            }
+                    );
             upstream.set(disposable);
         } catch (Exception ex) {
-            send(emitter, "error", ex.getMessage() == null ? "DeepSeek 服务暂时不可用" : ex.getMessage());
+            send(emitter, "error", ex.getMessage() == null ? "AI 管家服务暂时繁忙" : ex.getMessage());
             emitter.complete();
         }
         return emitter;
+    }
+
+    private List<AiDtos.ChatMessage> resolveHistory(Long userId, Long sessionId, List<AiDtos.ChatMessage> clientMessages) {
+        if (clientMessages != null && !clientMessages.isEmpty()) {
+            return clientMessages;
+        }
+        if (sessionId != null) {
+            return sessionService.historyForPrompt(userId, sessionId);
+        }
+        return List.of();
     }
 
     private void saveAssistantMessage(Long userId, Long sessionId, String content) {
         try {
             sessionService.appendMessage(userId, sessionId, "assistant", content);
         } catch (Exception ignored) {
-            // 持久化失败不影响已经把回答推给用户
+            // Do not interrupt stream completion on persistence error
         }
     }
 

@@ -1,23 +1,33 @@
 <script setup>
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
-import { ArrowDown, Calendar, House, Star, User, SwitchButton, Plus, Bell } from '@element-plus/icons-vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { usePetsStore } from '../stores/pets'
+import { useAppointmentsStore } from '../stores/appointments'
+import BrandMark from '../components/BrandMark.vue'
+import UserMenu from '../components/UserMenu.vue'
+import { Bell, Calendar, ChatDotRound, Close, House, Menu, Star, User } from '@element-plus/icons-vue'
 
 const auth = useAuthStore()
+const petsStore = usePetsStore()
+const appointmentsStore = useAppointmentsStore()
 const route = useRoute()
 const router = useRouter()
+
 const reminderDismissed = ref(false)
-const userMenuOpen = ref(false)
-const userMenuRef = ref(null)
+const mobileDrawerOpen = ref(false)
+
 const nav = [
-  { to: '/app/overview', label: '概览', icon: House },
+  { to: '/app/overview', label: '空间概览', icon: House },
   { to: '/app/appointments', label: '我的预约', icon: Calendar },
-  { to: '/app/pets', label: '我的毛孩子', icon: Star },
+  { to: '/app/pets', label: '毛孩子档案', icon: Star },
   { to: '/app/profile', label: '个人资料', icon: User }
 ]
-const currentTitle = computed(() => nav.find((item) => route.path.startsWith(item.to))?.label || '概览')
+
+const currentTitle = computed(() => nav.find((item) => route.path.startsWith(item.to))?.label || '空间概览')
+const primaryPetName = computed(() => petsStore.items[0]?.name || '毛孩子')
+const upcomingCount = computed(() => appointmentsStore.upcoming.length)
+
 const showReminder = computed(() => (
   Boolean(auth.user?.id) &&
   !reminderDismissed.value &&
@@ -32,50 +42,27 @@ watch(() => auth.user?.id, (userId) => {
 
 function dismissReminder() {
   const userId = auth.user?.id
-  if (userId) {
-    localStorage.setItem(`pet-care-reminder-dismissed-${userId}`, 'true')
-  }
+  if (userId) localStorage.setItem(`pet-care-reminder-dismissed-${userId}`, 'true')
   reminderDismissed.value = true
 }
 
-function toggleUserMenu() {
-  userMenuOpen.value = !userMenuOpen.value
-}
-
-function closeUserMenu() {
-  userMenuOpen.value = false
-}
-
-function goToProfile() {
-  closeUserMenu()
-  router.push('/app/profile')
-}
-
-function logout() {
-  closeUserMenu()
-  auth.logout()
-  router.push('/')
-}
-
-function handleDocumentPointerDown(event) {
-  if (userMenuRef.value && !userMenuRef.value.contains(event.target)) {
-    closeUserMenu()
-  }
-}
-
-onMounted(() => document.addEventListener('pointerdown', handleDocumentPointerDown))
-onBeforeUnmount(() => document.removeEventListener('pointerdown', handleDocumentPointerDown))
+onMounted(() => {
+  auth.fetchProfile().catch(() => {})
+  if (!petsStore.items.length) petsStore.load().catch(() => {})
+  if (!appointmentsStore.items.length) appointmentsStore.loadMine().catch(() => {})
+})
 </script>
 
 <template>
   <div class="workspace-shell">
-    <aside class="sidebar">
+    <aside class="sidebar desktop-sidebar">
       <RouterLink class="brand side-brand" to="/">
-        <span class="brand-mark"><Star /></span>
-        <span>毛球管家</span>
+        <BrandMark :size="32" />
+        <span class="brand-name">毛球管家</span>
       </RouterLink>
-      <div class="side-label">我的空间</div>
-      <nav class="side-nav">
+
+      <div class="side-label">家长中心</div>
+      <nav class="side-nav" aria-label="家长中心导航">
         <RouterLink
           v-for="item in nav"
           :key="item.to"
@@ -83,53 +70,82 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', handleDocument
           :class="{ active: route.path.startsWith(item.to) }"
         >
           <component :is="item.icon" />
-          {{ item.label }}
+          <span>{{ item.label }}</span>
+        </RouterLink>
+        <RouterLink to="/assistant" class="side-nav-special">
+          <ChatDotRound />
+          <span>AI 护理管家</span>
         </RouterLink>
       </nav>
+
       <div v-if="showReminder" class="side-note">
-        <div class="note-icon">✦</div>
-        <strong>本周护理提醒</strong>
-        <p>豆豆的下次美容时间快到了，提前预约更从容。</p>
-        <RouterLink to="/app/appointments" @click="dismissReminder">
-          去看看 <Plus />
+        <strong>洗护周期提醒</strong>
+        <p>{{ primaryPetName }} 建议每 2 至 3 周洗护一次，提前选时段更从容。</p>
+        <RouterLink :to="{ path: '/app/appointments', query: { book: '1' } }" @click="dismissReminder">
+          预约洗护
         </RouterLink>
       </div>
     </aside>
+
+    <transition name="menu-fade">
+      <div v-if="mobileDrawerOpen" class="mobile-nav-overlay" @click.self="mobileDrawerOpen = false">
+        <nav class="mobile-nav-panel">
+          <div class="mobile-nav-head">
+            <RouterLink class="brand" to="/" @click="mobileDrawerOpen = false">
+              <BrandMark :size="28" /><span class="brand-name">毛球管家</span>
+            </RouterLink>
+            <el-button text :icon="Close" aria-label="关闭菜单" @click="mobileDrawerOpen = false" />
+          </div>
+          <RouterLink v-for="item in nav" :key="item.to" :to="item.to" @click="mobileDrawerOpen = false">
+            {{ item.label }}
+          </RouterLink>
+          <RouterLink to="/assistant" @click="mobileDrawerOpen = false">AI 护理管家</RouterLink>
+          <RouterLink to="/services" @click="mobileDrawerOpen = false">浏览护理菜单</RouterLink>
+        </nav>
+      </div>
+    </transition>
+
     <section class="workspace-main">
       <header class="workspace-header">
-        <div>
-          <div class="eyebrow">PERSONAL SPACE</div>
+        <div class="workspace-header-left">
+          <el-button
+            class="workspace-mobile-trigger"
+            text
+            :icon="Menu"
+            aria-label="展开菜单"
+            @click="mobileDrawerOpen = true"
+          />
           <h1>{{ currentTitle }}</h1>
         </div>
+
         <div class="workspace-user">
-          <el-button text :icon="Bell" aria-label="通知" @click="ElMessage.info('暂无新通知')" />
-          <div ref="userMenuRef" class="user-menu">
-            <button
-              class="workspace-user-trigger"
-              type="button"
-              aria-label="打开用户菜单"
-              aria-haspopup="menu"
-              :aria-expanded="userMenuOpen"
-              @click="toggleUserMenu"
-            >
-              <span class="avatar">{{ auth.user?.name?.slice(0, 1) || '周' }}</span>
-              <span class="workspace-user-info">
-                <strong>{{ auth.user?.name }}</strong>
-                <small>宠物家长</small>
-              </span>
-              <ArrowDown class="workspace-user-caret" />
-            </button>
-            <div v-if="userMenuOpen" class="user-menu-panel">
-              <button type="button" @click="goToProfile">
-                <User />个人资料
-              </button>
-              <button type="button" class="user-menu-logout" @click="logout">
-                <SwitchButton />退出登录
-              </button>
+          <el-popover placement="bottom-end" :width="280" trigger="click">
+            <template #reference>
+              <el-badge :value="upcomingCount" :hidden="upcomingCount === 0" class="notify-badge">
+                <el-button text :icon="Bell" aria-label="到店提醒" />
+              </el-badge>
+            </template>
+            <div class="notify-popover">
+              <strong>近期到店提醒</strong>
+              <template v-if="upcomingCount > 0">
+                <div
+                  v-for="appt in appointmentsStore.upcoming.slice(0, 3)"
+                  :key="appt.id"
+                  class="notify-item"
+                  @click="router.push('/app/appointments')"
+                >
+                  <span>{{ appt.pet }}（{{ appt.type }}）</span>
+                  <small>{{ appt.date }} {{ appt.time }}，{{ appt.store }}</small>
+                </div>
+              </template>
+              <p v-else>暂无待到店预约，随时可以为毛孩子安排洗护。</p>
             </div>
-          </div>
+          </el-popover>
+
+          <UserMenu profile-path="/app/profile" subtitle="宠物家长" />
         </div>
       </header>
+
       <main class="workspace-content">
         <RouterView />
       </main>

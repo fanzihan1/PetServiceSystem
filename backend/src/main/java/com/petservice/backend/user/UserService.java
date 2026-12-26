@@ -1,6 +1,8 @@
 package com.petservice.backend.user;
 
+import com.petservice.backend.common.NotFoundException;
 import com.petservice.backend.security.CurrentUser;
+import com.petservice.backend.security.JwtService;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -10,16 +12,18 @@ public class UserService {
     private final UserRepository users;
     private final CurrentUser current;
     private final PasswordEncoder passwordEncoder;
+    private final JwtService jwtService;
 
-    public UserService(UserRepository users, CurrentUser current, PasswordEncoder passwordEncoder) {
+    public UserService(UserRepository users, CurrentUser current, PasswordEncoder passwordEncoder, JwtService jwtService) {
         this.users = users;
         this.current = current;
         this.passwordEncoder = passwordEncoder;
+        this.jwtService = jwtService;
     }
 
     @Transactional(readOnly = true)
     public UserDtos.ProfileResponse profile() {
-        return view(currentUser());
+        return view(currentUser(), null);
     }
 
     @Transactional
@@ -40,8 +44,9 @@ public class UserService {
         user.setFullName(request.fullName().trim());
         user.setEmail(email);
         user.setPhone(phone);
-        user.setAddress(request.address() == null ? null : request.address().trim());
-        return view(user);
+        user.setAddress(request.address() == null || request.address().isBlank() ? null : request.address().trim());
+        String refreshedToken = jwtService.generate(user.getId(), user.getEmail(), user.getRole().name());
+        return view(user, refreshedToken);
     }
 
     @Transactional
@@ -58,13 +63,18 @@ public class UserService {
 
     private User currentUser() {
         return users.findById(current.id())
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+                .orElseThrow(() -> new NotFoundException("用户不存在"));
     }
 
-    private UserDtos.ProfileResponse view(User user) {
+    private UserDtos.ProfileResponse view(User user, String refreshedToken) {
         return new UserDtos.ProfileResponse(
-                user.getId(), user.getEmail(), user.getFullName(),
-                user.getPhone(), user.getAddress(), user.getRole()
+                user.getId(),
+                user.getEmail(),
+                user.getFullName(),
+                user.getPhone(),
+                user.getAddress(),
+                user.getRole(),
+                refreshedToken
         );
     }
 }

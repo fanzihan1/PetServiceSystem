@@ -1,42 +1,54 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import api from '../services/api'
+import { useAppointmentsStore } from './appointments'
+import { usePetsStore } from './pets'
+
+function readStoredUser() {
+  try {
+    return JSON.parse(localStorage.getItem('pet-user') || 'null')
+  } catch {
+    localStorage.removeItem('pet-user')
+    return null
+  }
+}
 
 export const useAuthStore = defineStore('auth', () => {
-  const user = ref(JSON.parse(localStorage.getItem('pet-user') || 'null'))
+  const user = ref(readStoredUser())
   const token = ref(localStorage.getItem('pet-token') || '')
   const isLoggedIn = computed(() => Boolean(token.value && user.value))
   const role = computed(() => user.value?.role || 'user')
 
   function persist(account) {
     user.value = account
-    token.value = account.token
+    if (account.token) {
+      token.value = account.token
+      localStorage.setItem('pet-token', account.token)
+    }
     localStorage.setItem('pet-user', JSON.stringify(account))
-    localStorage.setItem('pet-token', account.token)
   }
 
-  function normalizeAccount(data) {
+  function normalizeAccount(data, fallbackToken = '') {
     return {
-      id: data.userId,
+      id: data.userId ?? data.id,
       email: data.email,
       name: data.fullName,
-      role: data.role.toLowerCase(),
+      role: (data.role || 'USER').toString().toLowerCase(),
       phone: data.phone || '',
       address: data.address || '',
-      token: data.token
+      token: data.token || fallbackToken || token.value
     }
   }
 
   async function login(payload) {
-    const email = payload.username.includes('@')
-      ? payload.username
-      : payload.username === 'admin'
-        ? 'admin@petservice.local'
-        : payload.username === 'user'
-          ? 'user@petservice.local'
-          : payload.username
+    const raw = (payload.username || '').trim()
+    const identifier = raw === 'admin'
+      ? 'admin@petservice.local'
+      : raw === 'user'
+        ? 'user@petservice.local'
+        : raw
 
-    const { data } = await api.post('/auth/login', { email, password: payload.password })
+    const { data } = await api.post('/auth/login', { email: identifier, password: payload.password })
     const account = normalizeAccount(data.data)
     persist(account)
     return account
@@ -54,21 +66,22 @@ export const useAuthStore = defineStore('auth', () => {
     return account
   }
 
+  async function fetchProfile() {
+    if (!token.value) return null
+    const { data } = await api.get('/users/me')
+    const next = normalizeAccount(data.data, token.value)
+    persist(next)
+    return next
+  }
+
   async function updateProfile(profile) {
     const { data } = await api.put('/users/me', {
-      fullName: profile.name,
-      email: profile.email,
-      phone: profile.phone,
-      address: profile.address
+      fullName: profile.name.trim(),
+      email: profile.email.trim(),
+      phone: profile.phone.trim(),
+      address: profile.address?.trim() || ''
     })
-    const next = {
-      ...user.value,
-      id: data.data.id,
-      email: data.data.email,
-      name: data.data.fullName,
-      phone: data.data.phone || '',
-      address: data.data.address || ''
-    }
+    const next = normalizeAccount(data.data, data.data.token || token.value)
     persist(next)
     return next
   }
@@ -85,7 +98,13 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = ''
     localStorage.removeItem('pet-user')
     localStorage.removeItem('pet-token')
+    try {
+      useAppointmentsStore().reset()
+      usePetsStore().reset()
+    } catch {
+      // Safe no-op if called outside active Pinia scope
+    }
   }
 
-  return { user, isLoggedIn, role, login, register, updateProfile, updatePassword, logout }
+  return { user, token, isLoggedIn, role, login, register, fetchProfile, updateProfile, updatePassword, logout }
 })

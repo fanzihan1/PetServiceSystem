@@ -1,5 +1,6 @@
 package com.petservice.backend.ai;
 
+import com.petservice.backend.common.NotFoundException;
 import com.petservice.backend.security.CurrentUser;
 import com.petservice.backend.user.User;
 import jakarta.persistence.EntityManager;
@@ -16,8 +17,12 @@ public class AiSessionService {
     private final CurrentUser currentUser;
     private final EntityManager entityManager;
 
-    public AiSessionService(AiChatSessionRepository sessions, AiChatMessageRepository messages,
-                            CurrentUser currentUser, EntityManager entityManager) {
+    public AiSessionService(
+            AiChatSessionRepository sessions,
+            AiChatMessageRepository messages,
+            CurrentUser currentUser,
+            EntityManager entityManager
+    ) {
         this.sessions = sessions;
         this.messages = messages;
         this.currentUser = currentUser;
@@ -36,8 +41,20 @@ public class AiSessionService {
         AiChatSession session = new AiChatSession();
         session.setUser(entityManager.getReference(User.class, currentUser.id()));
         String trimmed = title == null ? "" : title.trim();
-        session.setTitle(trimmed.isEmpty() ? "新会话" : trimmed);
+        session.setTitle(trimmed.isEmpty() ? "新会话" : (trimmed.length() > 120 ? trimmed.substring(0, 120) : trimmed));
         sessions.save(session);
+        return new AiDtos.SessionResponse(session.getId(), session.getTitle(), session.getUpdatedAt());
+    }
+
+    @Transactional
+    public AiDtos.SessionResponse rename(Long sessionId, String title) {
+        AiChatSession session = requireOwned(sessionId, currentUser.id());
+        String trimmed = title == null ? "" : title.trim();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException("会话标题不能为空");
+        }
+        session.setTitle(trimmed.length() > 120 ? trimmed.substring(0, 120) : trimmed);
+        session.setUpdatedAt(Instant.now());
         return new AiDtos.SessionResponse(session.getId(), session.getTitle(), session.getUpdatedAt());
     }
 
@@ -49,15 +66,21 @@ public class AiSessionService {
                 .toList();
     }
 
+    @Transactional(readOnly = true)
+    public List<AiDtos.ChatMessage> historyForPrompt(Long userId, Long sessionId) {
+        AiChatSession session = requireOwned(sessionId, userId);
+        List<AiChatMessage> list = messages.findBySession_IdOrderByCreatedAtAscIdAsc(session.getId());
+        int start = Math.max(0, list.size() - 20);
+        return list.subList(start, list.size()).stream()
+                .map(m -> new AiDtos.ChatMessage(m.getRole(), m.getContent()))
+                .toList();
+    }
+
     @Transactional
     public void delete(Long sessionId) {
         sessions.delete(requireOwned(sessionId, currentUser.id()));
     }
 
-    /**
-     * 流式接口在异步线程中回调，拿不到 SecurityContext，
-     * 所以这两个方法由控制器在请求线程里捕获 userId 后显式传入。
-     */
     @Transactional(readOnly = true)
     public Long requireOwnedId(Long userId, Long sessionId) {
         return requireOwned(sessionId, userId).getId();
@@ -66,10 +89,14 @@ public class AiSessionService {
     @Transactional
     public void appendMessage(Long userId, Long sessionId, String role, String content) {
         AiChatSession session = requireOwned(sessionId, userId);
+        if ("user".equals(role) && "新会话".equals(session.getTitle()) && content != null && !content.isBlank()) {
+            String autoTitle = content.trim();
+            session.setTitle(autoTitle.length() > 22 ? autoTitle.substring(0, 22) : autoTitle);
+        }
         AiChatMessage message = new AiChatMessage();
         message.setSession(session);
         message.setRole(role);
-        message.setContent(content == null ? "" : (content.length() > 4000 ? content.substring(0, 4000) : content));
+        message.setContent(content == null ? "" : content);
         messages.save(message);
         session.setUpdatedAt(Instant.now());
         sessions.save(session);
@@ -80,6 +107,6 @@ public class AiSessionService {
             throw new IllegalArgumentException("会话不存在");
         }
         return sessions.findByIdAndUser_Id(sessionId, userId)
-                .orElseThrow(() -> new IllegalArgumentException("会话不存在或无权访问"));
+                .orElseThrow(() -> new NotFoundException("会话不存在或无权访问"));
     }
 }

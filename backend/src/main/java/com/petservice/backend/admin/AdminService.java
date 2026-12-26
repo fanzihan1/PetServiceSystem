@@ -1,112 +1,216 @@
 package com.petservice.backend.admin;
 
-import com.petservice.backend.appointment.*;
+import com.petservice.backend.appointment.Appointment;
+import com.petservice.backend.appointment.AppointmentDtos;
+import com.petservice.backend.appointment.AppointmentRepository;
+import com.petservice.backend.appointment.AppointmentService;
+import com.petservice.backend.appointment.AppointmentStatus;
 import com.petservice.backend.pet.Pet;
 import com.petservice.backend.pet.PetRepository;
+import com.petservice.backend.pet.PetService;
+import com.petservice.backend.store.StoreService;
+import com.petservice.backend.user.Role;
+import com.petservice.backend.user.User;
 import com.petservice.backend.user.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import java.time.*;
+
 import java.math.BigDecimal;
-import java.time.temporal.ChronoUnit;
+import java.time.*;
 import java.util.*;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 @Service
 public class AdminService {
-    private final UserRepository users; private final PetRepository pets; private final AppointmentRepository appointments;
+    private static final ZoneId STORE_ZONE = StoreService.STORE_ZONE;
+    private static final Set<AppointmentStatus> NON_REVENUE_STATUSES = Set.of(
+            AppointmentStatus.CANCELLED,
+            AppointmentStatus.NO_SHOW
+    );
+
+    private final UserRepository users;
+    private final PetRepository pets;
+    private final PetService petService;
+    private final AppointmentRepository appointments;
     private final AppointmentService appointmentService;
-    public AdminService(UserRepository users, PetRepository pets, AppointmentRepository appointments,
-                        AppointmentService appointmentService) {
-        this.users=users; this.pets=pets; this.appointments=appointments; this.appointmentService=appointmentService;
+
+    public AdminService(
+            UserRepository users,
+            PetRepository pets,
+            PetService petService,
+            AppointmentRepository appointments,
+            AppointmentService appointmentService
+    ) {
+        this.users = users;
+        this.pets = pets;
+        this.petService = petService;
+        this.appointments = appointments;
+        this.appointmentService = appointmentService;
     }
+
     @Transactional(readOnly = true)
-    public AdminDtos.Stats stats() {
-        Instant now = Instant.now();
-        LocalDate today = LocalDate.now(ZoneOffset.UTC);
-        Instant todayStart = today.atStartOfDay().toInstant(ZoneOffset.UTC);
-        Instant tomorrow = todayStart.plus(1, ChronoUnit.DAYS);
-        Instant monthStart = today.withDayOfMonth(1).atStartOfDay().toInstant(ZoneOffset.UTC);
+    public AdminDtos.Stats stats(int days) {
+        int safeDays = (days == 14 || days == 30) ? days : 7;
+        LocalDate today = LocalDate.now(STORE_ZONE);
+        Instant todayStart = today.atStartOfDay(STORE_ZONE).toInstant();
+        Instant tomorrowStart = today.plusDays(1).atStartOfDay(STORE_ZONE).toInstant();
+        Instant monthStart = today.withDayOfMonth(1).atStartOfDay(STORE_ZONE).toInstant();
+        Instant nextMonthStart = today.withDayOfMonth(1).plusMonths(1).atStartOfDay(STORE_ZONE).toInstant();
+
         List<Appointment> all = appointments.findAllByOrderByScheduledAtDesc();
-        List<Appointment> monthAppointments = all.stream()
-                .filter(item -> !item.getScheduledAt().isBefore(monthStart))
-                .toList();
-        BigDecimal monthRevenue = monthAppointments.stream()
-                .filter(item -> item.getStatus() != AppointmentStatus.CANCELLED)
-                .map(item -> item.getPrice() == null ? item.getService().getPrice() : item.getPrice())
+
+        long customerUsers = users.findAll().stream().filter(u -> u.getRole() == Role.USER).count();
+        long booked = all.stream().filter(a -> a.getStatus() == AppointmentStatus.BOOKED).count();
+        long confirmed = all.stream().filter(a -> a.getStatus() == AppointmentStatus.CONFIRMED).count();
+        long completed = all.stream().filter(a -> a.getStatus() == AppointmentStatus.COMPLETED).count();
+        long cancelled = all.stream().filter(a -> a.getStatus() == AppointmentStatus.CANCELLED).count();
+        long noShow = all.stream().filter(a -> a.getStatus() == AppointmentStatus.NO_SHOW).count();
+
+        long todayValid = all.stream()
+                .filter(a -> !NON_REVENUE_STATUSES.contains(a.getStatus()))
+                .filter(a -> !a.getScheduledAt().isBefore(todayStart) && a.getScheduledAt().isBefore(tomorrowStart))
+                .count();
+
+        BigDecimal monthRevenue = all.stream()
+                .filter(a -> !NON_REVENUE_STATUSES.contains(a.getStatus()))
+                .filter(a -> !a.getScheduledAt().isBefore(monthStart) && a.getScheduledAt().isBefore(nextMonthStart))
+                .map(this::priceOf)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-        long completed = all.stream().filter(item -> item.getStatus() == AppointmentStatus.COMPLETED).count();
-        long activeCustomers = all.stream().map(item -> item.getUser().getId()).distinct().count();
+
+        BigDecimal totalRevenue = all.stream()
+                .filter(a -> a.getStatus() == AppointmentStatus.COMPLETED)
+                .map(this::priceOf)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        List<Integer> ratings = all.stream()
+                .map(Appointment::getRating)
+                .filter(r -> r != null && r >= 1 && r <= 5)
+                .toList();
+        double averageRating = ratings.isEmpty()
+                ? 4.9
+                : Math.round(ratings.stream().mapToInt(Integer::intValue).average().orElse(4.9) * 10.0) / 10.0;
+
+        long activeCustomers = all.stream()
+                .filter(a -> !NON_REVENUE_STATUSES.contains(a.getStatus()))
+                .map(a -> a.getUser().getId())
+                .distinct()
+                .count();
+
         return new AdminDtos.Stats(
-                users.count(), pets.count(), all.size(),
-                all.stream().filter(item -> item.getStatus() == AppointmentStatus.BOOKED).count(),
-                appointments.countByScheduledAtBetween(todayStart, tomorrow),
+                customerUsers,
+                pets.count(),
+                all.size(),
+                booked,
+                confirmed,
+                completed,
+                cancelled,
+                noShow,
+                todayValid,
                 monthRevenue,
-                all.isEmpty() ? 0 : completed * 100.0 / all.size(),
+                totalRevenue,
+                all.isEmpty() ? 0 : Math.round((completed * 1000.0 / all.size())) / 10.0,
+                averageRating,
+                ratings.size(),
                 activeCustomers,
-                trend(all, now, true),
-                trend(all, now, false),
-                distribution(all)
+                trend(all, today, safeDays, true),
+                trend(all, today, safeDays, false),
+                serviceDistribution(all),
+                storeDistribution(all)
         );
     }
 
     @Transactional(readOnly = true)
-    public List<com.petservice.backend.appointment.AppointmentDtos.Response> appointments() {
+    public List<AppointmentDtos.Response> appointments() {
         return appointmentService.listAll();
     }
 
     @Transactional(readOnly = true)
     public List<AdminDtos.Customer> customers() {
-        List<Pet> allPets = pets.findAll();
-        List<Appointment> allAppointments = appointments.findAllByOrderByScheduledAtDesc();
-        return users.findAll().stream()
-                .filter(user -> user.getRole() == com.petservice.backend.user.Role.USER)
+        List<User> customerUsers = users.findAll().stream()
+                .filter(u -> u.getRole() == Role.USER)
+                .toList();
+        Map<Long, List<Pet>> petsByOwner = pets.findAllByOrderByIdAsc().stream()
+                .collect(Collectors.groupingBy(p -> p.getOwner().getId()));
+        Map<Long, List<Appointment>> apptsByUser = appointments.findAllByOrderByScheduledAtDesc().stream()
+                .collect(Collectors.groupingBy(a -> a.getUser().getId()));
+
+        return customerUsers.stream()
                 .map(user -> {
-                    List<Pet> customerPets = allPets.stream()
-                            .filter(pet -> pet.getOwner().getId().equals(user.getId()))
+                    List<Pet> customerPets = petsByOwner.getOrDefault(user.getId(), List.of());
+                    List<Appointment> customerAppointments = apptsByUser.getOrDefault(user.getId(), List.of());
+                    List<Appointment> completedVisits = customerAppointments.stream()
+                            .filter(a -> a.getStatus() == AppointmentStatus.COMPLETED)
                             .toList();
-                    List<Appointment> customerAppointments = allAppointments.stream()
-                            .filter(item -> item.getUser().getId().equals(user.getId()))
-                            .toList();
-                    BigDecimal spent = customerAppointments.stream()
-                            .filter(item -> item.getStatus() != AppointmentStatus.CANCELLED)
-                            .map(item -> item.getPrice() == null ? item.getService().getPrice() : item.getPrice())
+                    BigDecimal spent = completedVisits.stream()
+                            .map(this::priceOf)
                             .reduce(BigDecimal.ZERO, BigDecimal::add);
+                    Instant lastVisit = completedVisits.stream()
+                            .map(Appointment::getScheduledAt)
+                            .max(Comparator.naturalOrder())
+                            .orElse(null);
+
                     return new AdminDtos.Customer(
-                            user.getId(), user.getFullName(), user.getPhone(),
+                            user.getId(),
+                            user.getFullName(),
+                            user.getEmail(),
+                            user.getPhone(),
+                            user.getAddress(),
+                            user.getCreatedAt(),
                             customerPets.stream().map(Pet::getName).toList(),
-                            customerAppointments.size(), spent,
-                            customerAppointments.stream().map(Appointment::getScheduledAt).findFirst().orElse(null)
+                            customerPets.stream().map(petService::view).toList(),
+                            completedVisits.size(),
+                            customerAppointments.size(),
+                            spent,
+                            lastVisit,
+                            customerAppointments.stream().limit(8).map(appointmentService::view).toList()
+                    );
+                })
+                .sorted(Comparator.comparing(AdminDtos.Customer::spent).reversed()
+                        .thenComparing(AdminDtos.Customer::totalBookings, Comparator.reverseOrder()))
+                .toList();
+    }
+
+    private BigDecimal priceOf(Appointment item) {
+        return item.getPrice() == null ? item.getService().getPrice() : item.getPrice();
+    }
+
+    private List<AdminDtos.TrendPoint> trend(List<Appointment> all, LocalDate today, int days, boolean revenue) {
+        return IntStream.range(0, days)
+                .mapToObj(index -> {
+                    int offset = (days - 1) - index;
+                    LocalDate date = today.minusDays(offset);
+                    Instant start = date.atStartOfDay(STORE_ZONE).toInstant();
+                    Instant end = date.plusDays(1).atStartOfDay(STORE_ZONE).toInstant();
+                    List<Appointment> daily = all.stream()
+                            .filter(item -> !NON_REVENUE_STATUSES.contains(item.getStatus()))
+                            .filter(item -> !item.getScheduledAt().isBefore(start) && item.getScheduledAt().isBefore(end))
+                            .toList();
+                    BigDecimal value = revenue
+                            ? daily.stream().map(this::priceOf).reduce(BigDecimal.ZERO, BigDecimal::add)
+                            : BigDecimal.valueOf(daily.size());
+                    return new AdminDtos.TrendPoint(
+                            String.format("%02d/%02d", date.getMonthValue(), date.getDayOfMonth()),
+                            value
                     );
                 })
                 .toList();
     }
 
-    private List<AdminDtos.TrendPoint> trend(List<Appointment> all, Instant now, boolean revenue) {
-        LocalDate today = LocalDate.now(ZoneOffset.UTC);
-        return java.util.stream.IntStream.rangeClosed(0, 6)
-                .mapToObj(index -> {
-                    int offset = 6 - index;
-                    LocalDate date = today.minusDays(offset);
-                    Instant start = date.atStartOfDay().toInstant(ZoneOffset.UTC);
-                    Instant end = start.plus(1, ChronoUnit.DAYS);
-                    List<Appointment> daily = all.stream()
-                            .filter(item -> !item.getScheduledAt().isBefore(start) && item.getScheduledAt().isBefore(end))
-                            .filter(item -> item.getStatus() != AppointmentStatus.CANCELLED)
-                            .toList();
-                    BigDecimal value = revenue
-                            ? daily.stream().map(item -> item.getPrice() == null ? item.getService().getPrice() : item.getPrice())
-                                .reduce(BigDecimal.ZERO, BigDecimal::add)
-                            : BigDecimal.valueOf(daily.size());
-                    return new AdminDtos.TrendPoint(String.format("%02d/%02d", date.getMonthValue(), date.getDayOfMonth()), value);
-                })
+    private List<AdminDtos.ServiceDistribution> serviceDistribution(List<Appointment> all) {
+        return all.stream()
+                .filter(item -> !NON_REVENUE_STATUSES.contains(item.getStatus()))
+                .collect(Collectors.groupingBy(item -> item.getService().getName(), Collectors.counting()))
+                .entrySet().stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                .map(item -> new AdminDtos.ServiceDistribution(item.getKey(), item.getValue()))
                 .toList();
     }
 
-    private List<AdminDtos.ServiceDistribution> distribution(List<Appointment> all) {
+    private List<AdminDtos.ServiceDistribution> storeDistribution(List<Appointment> all) {
         return all.stream()
-                .filter(item -> item.getStatus() != AppointmentStatus.CANCELLED)
-                .collect(Collectors.groupingBy(item -> item.getService().getName(), Collectors.counting()))
+                .filter(item -> !NON_REVENUE_STATUSES.contains(item.getStatus()))
+                .collect(Collectors.groupingBy(Appointment::getStoreName, Collectors.counting()))
                 .entrySet().stream()
                 .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
                 .map(item -> new AdminDtos.ServiceDistribution(item.getKey(), item.getValue()))

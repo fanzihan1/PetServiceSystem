@@ -11,7 +11,7 @@ function normalize(service) {
     durationMinutes,
     duration: `${durationMinutes} 分钟`,
     category: service.category || '日常护理',
-    color: service.color || '#8bbf9f',
+    color: service.color || '#1f715b',
     popular: Boolean(service.popular),
     active: service.active !== false
   }
@@ -41,13 +41,14 @@ export const useServicesStore = defineStore('services', () => {
   }
 
   async function saveService(service) {
+    const durationVal = Number(service.durationMinutes) || Number.parseInt(service.duration, 10) || 60
     const payload = {
       name: service.name.trim(),
-      description: service.description || '',
-      category: service.category || '日常护理',
-      color: service.color || '#8bbf9f',
+      description: service.description?.trim() || '',
+      category: service.category?.trim() || '日常护理',
+      color: service.color || '#1f715b',
       popular: Boolean(service.popular),
-      durationMinutes: Number(service.durationMinutes) || Number.parseInt(service.duration, 10) || 60,
+      durationMinutes: Math.min(480, Math.max(10, durationVal)),
       price: Number(service.price) || 0,
       active: service.active !== false
     }
@@ -65,5 +66,15 @@ export const useServicesStore = defineStore('services', () => {
     return saveService({ ...service, active: !service.active })
   }
 
-  return { services, activeServices, loading, loaded, error, load, saveService, toggleServiceActive }
+  async function removeService(id) {
+    await api.delete(`/services/${id}`)
+    services.value = services.value.filter((item) => item.id !== id)
+  }
+
+  function reset() {
+    services.value = []
+    loaded.value = false
+  }
+
+  return { services, activeServices, loading, loaded, error, load, saveService, toggleServiceActive, removeService, reset }
 })
