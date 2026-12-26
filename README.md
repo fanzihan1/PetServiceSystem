@@ -47,6 +47,23 @@
    - 后端 API 健康检查：<http://localhost:8080/api/health>
    - 浏览器访问入口：<http://localhost:8080/>
 
+## 云服务器生产部署（Ubuntu 22.04）
+
+生产环境使用独立的 `docker-compose.prod.yml`（默认监听 `80` 端口、**不暴露 MySQL 公网端口**、启用日志轮转、MySQL 与 JVM 内存限制、阿里云 Maven 与 npmmirror 国内构建加速）：
+
+```bash
+git clone https://github.com/fanzihan1/PetServiceSystem.git
+cd PetServiceSystem
+chmod +x deploy/server-setup.sh
+SERVER_IP=你的公网IP bash deploy/server-setup.sh
+```
+
+如需启用 AI 宠物管家，编辑服务器上生成的 `.env` 填入 `DEEPSEEK_API_KEY`，然后执行：
+
+```bash
+sudo docker compose -f docker-compose.prod.yml up -d backend
+```
+
 ## 容器架构与端口规划
 
 ```text
