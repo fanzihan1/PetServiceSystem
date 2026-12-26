@@ -1,5 +1,6 @@
-FROM node:20-alpine AS build
+FROM node:22-alpine AS build
 ARG NPM_REGISTRY=https://registry.npmmirror.com
+ENV NODE_OPTIONS="--max-old-space-size=1536"
 WORKDIR /app
 COPY package*.json ./
 RUN npm config set registry "${NPM_REGISTRY}" && npm ci
